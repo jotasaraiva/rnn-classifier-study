@@ -1,3 +1,4 @@
+import time
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader
@@ -13,10 +14,13 @@ def time_series_train_loop(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
     save_path: str | Path = "best_model.pt",
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
 
     best_val_acc = 0.0
+    best_epoch = 0
     history = []
+
+    start_time = time.time()
 
     for epoch in range(epochs):
 
@@ -78,6 +82,7 @@ def time_series_train_loop(
 
         if val_acc > best_val_acc:
             best_val_acc = val_acc
+            best_epoch = epoch + 1
             torch.save(model.state_dict(), save_path)
 
         history.append({
@@ -88,4 +93,17 @@ def time_series_train_loop(
             "val_acc": val_acc,
         })
         
-    return pd.DataFrame(history)
+    total_time = time.time() - start_time
+
+    stats = pd.DataFrame([{
+        "total_time_s": round(total_time, 2),
+        "best_val_acc": round(best_val_acc, 4),
+        "best_epoch": best_epoch,
+        "final_train_acc": round(history[-1]["train_acc"], 4),
+        "final_val_acc": round(history[-1]["val_acc"], 4),
+        "final_train_loss": round(history[-1]["train_loss"], 4),
+        "final_val_loss": round(history[-1]["val_loss"], 4),
+        "epochs_trained": len(history),
+    }])
+
+    return pd.DataFrame(history), stats

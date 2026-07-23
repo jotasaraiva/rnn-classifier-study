@@ -9,7 +9,6 @@ class BaseRNNClassifier(nn.Module):
         hidden_size,
         num_layers,
         num_classes,
-        dropout=0.0
     ) -> None:
         super().__init__()
         
@@ -18,7 +17,6 @@ class BaseRNNClassifier(nn.Module):
             hidden_size=hidden_size,
             num_layers=num_layers,
             batch_first=True,
-            dropout=dropout if num_layers > 1.0 else 0.0,
         )
         
         self.classifier = nn.Linear(hidden_size, num_classes)
