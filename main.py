@@ -3,8 +3,27 @@ import torch
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from src import TimeSeriesDataset, GRUClassifier, LSTMClassifier, RNNClassifier, time_series_train_loop
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
+import pandas as pd
 import os
+from pathlib import Path
 import random
+import argparse
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--retrain", default="false", help="Retrain model")
+args = parser.parse_args()
+
+def parse_bool(arg):
+    is_true = arg.strip().lower() == "true"
+    is_false = arg.strip().lower() == "false"
+    
+    if is_true:
+        return True
+    elif is_false:
+        return False
+    else:
+        raise ValueError("Retrain argument is neither 'true' nor 'false'")
 
 
 class TrainingProcedure:
@@ -33,25 +52,14 @@ class TrainingProcedure:
         os.makedirs("logs/training", exist_ok=True)
         
         datasets = {
-            "A": {
-                "train": "data/SerieA_train.csv",
-                "test": "data/SerieA_test.csv"
-            },
-            "B": {
-                "train": "data/SerieB_train.csv",
-                "test": "data/SerieB_test.csv"
-            },
-            "C": {
-                "train": "data/SerieC_train.csv",
-                "test": "data/SerieC_test.csv"
-            }
+            "A": "data/SerieA_train.csv",
+            "B": "data/SerieB_train.csv",
+            "C": "data/SerieC_train.csv"
         }
         
-        for name, dataset in datasets.items():
+        for name, train_path in datasets.items():
             
             print(f"Starting training for dataset {name}.")
-            
-            train_path = dataset["train"]
             train_dataset = TimeSeriesDataset(train_path)
             
             print("Sampling data...")
@@ -165,10 +173,129 @@ class TrainingProcedure:
                     rnn_stats.to_csv(f"logs/training/{model_id}_stats_RNN.csv", index=False)
                     lstm_stats.to_csv(f"logs/training/{model_id}_stats_LSTM.csv", index=False)
                     gru_stats.to_csv(f"logs/training/{model_id}_stats_GRU.csv", index=False)
+
+
+class TestingProcedure:
+    
+    MODEL_CLASSES = {
+        "RNN": RNNClassifier,
+        "LSTM": LSTMClassifier,
+        "GRU": GRUClassifier,
+    }
+    
+    def __init__(self) -> None:
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.hidden_sizes = [16, 32, 64]
+        self.num_layers = [1, 2]
+        self.batch_size = 128
+        self.seed = 42
+    
+    def run(self):
+        
+        print(f"Device used: {str(self.device)}")
+        
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+        torch.manual_seed(self.seed)
+        
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(self.seed)
+            torch.cuda.manual_seed_all(self.seed)
+        
+        os.makedirs("logs/testing", exist_ok=True)
+        
+        datasets = {
+            "A": "data/SerieA_test.csv",
+            "B": "data/SerieB_test.csv",
+            "C": "data/SerieC_test.csv",
+        }
+        
+        results = []
+        
+        for name, test_path in datasets.items():
+            
+            print(f"Starting testing for dataset {name}.")
+            
+            test_dataset = TimeSeriesDataset(test_path)
+            test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False)
+            
+            input_size = test_dataset[0]["data"].shape[-1]
+            num_classes = len(set(s["label"].item() for s in test_dataset))
+            
+            print("Testing batches...")
+            for hidden_size in self.hidden_sizes:
+                for num_layer in self.num_layers:
+                    
+                    model_id = f"dataset{name}_hidden{str(hidden_size)}_layer{str(num_layer)}"
+                    
+                    summary = (
+                        f"Dataset {name} | "
+                        f"Hidden layers: {hidden_size} | "
+                        f"Number of layers: {num_layer}"
+                    )
+                    
+                    for model_type, model_class in self.MODEL_CLASSES.items():
                         
+                        print(f"Evaluating {model_type}" + "\n" + summary)
+                        
+                        model = model_class(
+                            input_size=input_size,
+                            hidden_size=hidden_size,
+                            num_layers=num_layer,
+                            num_classes=num_classes,
+                        ).to(self.device)
+                        
+                        model_path = f"models/{model_id}_{model_type}.pt"
+                        model.load_state_dict(torch.load(model_path, map_location=self.device, weights_only=True))
+                        model.eval()
+                        
+                        all_preds = []
+                        all_labels = []
+                        
+                        with torch.no_grad():
+                            for batch in test_loader:
+                                x = batch["data"].to(self.device)
+                                y = batch["label"].to(self.device)
+                                logits = model(x)
+                                preds = logits.argmax(dim=1)
+                                all_preds.extend(preds.cpu().numpy())
+                                all_labels.extend(y.cpu().numpy())
+                        
+                        all_preds = np.array(all_preds)
+                        all_labels = np.array(all_labels)
+                        
+                        acc = accuracy_score(all_labels, all_preds)
+                        precision, recall, f1, _ = precision_recall_fscore_support(
+                            all_labels, all_preds, average="weighted", zero_division=0
+                        )
+                        cm = confusion_matrix(all_labels, all_preds)
+                        
+                        print(f"Accuracy: {acc:.4f} | Precision: {precision:.4f} | Recall: {recall:.4f} | F1: {f1:.4f}")
+                        
+                        results.append({
+                            "dataset": name,
+                            "model_type": model_type,
+                            "hidden_size": hidden_size,
+                            "num_layers": num_layer,
+                            "accuracy": round(acc, 4),
+                            "precision": round(precision, 4),
+                            "recall": round(recall, 4),
+                            "f1": round(f1, 4),
+                            "confusion_matrix": cm.tolist(),
+                        })
+        
+        results_df = pd.DataFrame(results)
+        results_df.to_csv("logs/testing/results.csv", index=False)
+        print("Results saved to logs/testing/results.csv")
+
 
 if __name__ == "__main__":
-    training = TrainingProcedure()
-    print("START OF PROCESS")
-    training.run()
+    print("\n\nSTART OF TRAINING")
+    models_path = Path("models")
+    if not models_path.exists() or len(os.listdir(models_path)) < 1 or parse_bool(args.retrain):
+        training = TrainingProcedure()
+        training.run()
+    print("\n\nSTART OF TESTING")
+    testing = TestingProcedure()
+    testing.run()
     print("END OF PROCESS")

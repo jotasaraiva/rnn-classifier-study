@@ -1,5 +1,5 @@
 [project]
-name = "rnn-study"
+name = "rnn-classifier-study"
 version = "0.1.0"
 description = "Estudo de Recurrent Neural Networks (RNNs)"
 readme = "README.md"

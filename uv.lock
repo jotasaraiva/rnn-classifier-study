@@ -1006,7 +1006,7 @@ wheels = [
 ]
 
 [[package]]
-name = "rnn-study"
+name = "rnn-classifier-study"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
