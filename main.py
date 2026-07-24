@@ -1,18 +1,22 @@
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, SubsetRandomSampler
-from src import TimeSeriesDataset, GRUClassifier, LSTMClassifier, RNNClassifier, time_series_train_loop
+from src import TimeSeriesDataset, GRUClassifier, LSTMClassifier, RNNClassifier, time_series_train_loop, read_dataset
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import pandas as pd
 import os
 from pathlib import Path
 import random
 import argparse
 import time
+import re
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--retrain", default="false", help="Retrain model")
+parser.add_argument("--skip-test", default="false", help="Retrain model")
 args = parser.parse_args()
 
 def parse_bool(arg):
@@ -335,13 +339,372 @@ class TestingProcedure:
         print("Per-class F1 scores saved to logs/testing/per_class_f1_scores.csv")
 
 
+class PlottingProcedure:
+    
+    def __init__(self) -> None:
+        os.makedirs("viz", exist_ok=True)
+    
+    def group_by_label(self, dataset):
+        labels = sorted({sample["label"] for sample in dataset})
+        grouped = {label: [] for label in labels}
+
+        for label in labels:
+            for s in dataset:
+                if s["label"] == label:
+                    grouped[label].append(s["data"])
+
+        for label in labels:
+            grouped[label] = np.stack(grouped[label], axis=0)
+            grouped[label] = np.mean(grouped[label], axis=0)
+        
+        return grouped
+    
+    def make_table_validation(self, combined_stats, save_path):
+        table = combined_stats.pivot(
+            index="model_type",
+            columns=["num_layers", "hidden_size"],
+            values="best_val_acc",
+        )
+
+        table = table.sort_index(axis=1, level=[0, 1])
+
+        table.columns = pd.MultiIndex.from_tuples(
+            [
+                (f"{layer} camada{'s' if layer > 1 else ''}", hidden)
+                for layer, hidden in table.columns
+            ],
+            names=["Camadas", "Espaço Oculto"],
+        )
+
+        table.index.name = "Modelo"
+
+        table.to_latex(
+            save_path,
+            multicolumn=True,
+            multicolumn_format="c",
+            float_format="%.3f",
+            escape=False,
+        )
+
+    def make_table_test(self, df, save_path):
+        table = df.pivot(
+            index="model_type",
+            columns=["num_layers", "hidden_size"],
+            values="accuracy"
+        )
+
+        table = table.sort_index(axis=1, level=[0, 1])
+
+        table.columns = pd.MultiIndex.from_tuples(
+            [
+                (f"{layer} camada{'s' if layer > 1 else ''}", hidden)
+                for layer, hidden in table.columns
+            ],
+            names=["Camadas", "Espaço Oculto"]
+        )
+        table.index.name = "Modelo"
+        table.to_latex(
+            save_path,
+            multicolumn=True,
+            multicolumn_format="c",
+            float_format="%.3f",
+            escape=False
+        )
+    
+    def run(self):
+        
+        # EDA
+        dataset_a = read_dataset("data/SerieA_train.csv")
+        dataset_b = read_dataset("data/SerieB_train.csv")
+        dataset_c = read_dataset("data/SerieC_train.csv")
+        
+        grouped_a = self.group_by_label(dataset_a)
+        grouped_b = self.group_by_label(dataset_b)
+        grouped_c = self.group_by_label(dataset_c)
+        
+        all_grouped = {
+            "Dataset A": grouped_a,
+            "Dataset B": grouped_b,
+            "Dataset C": grouped_c,
+        }
+        
+        max_classes = max(len(grouped) for grouped in all_grouped.values())
+        
+        fig, axes = plt.subplots(
+            nrows=len(all_grouped),
+            ncols=max_classes,
+            figsize=(4 * max_classes, 3 * len(all_grouped)),
+            sharex=True,
+            sharey=True
+        )
+
+        axes = np.atleast_2d(axes)
+
+        for row, (dataset_name, grouped_data) in enumerate(all_grouped.items()):
+            for col in range(max_classes):
+                
+                ax = axes[row, col]
+
+                if col not in grouped_data:
+                    ax.set_visible(False)
+                    continue
+                
+                series = grouped_data[col]  # shape: (timesteps, 2)
+
+                for feature in range(series.shape[1]):
+                    ax.plot(series[:, feature])
+
+                ax.set_title(f"Classe {str(int(col) + 1)}", fontsize=20)
+                ax.grid(alpha=0.3)
+
+                if col == 0:
+                    ax.set_ylabel(dataset_name, fontsize=20)
+                ax.tick_params(labelsize=20)
+        
+        colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        handles = [
+            Line2D([0], [0], color=colors[0], linewidth=2, label="Atributo 1"),
+            Line2D([0], [0], color=colors[1], linewidth=2, label="Atributo 2"),
+        ]
+        fig.subplots_adjust(bottom=0.15)
+        fig.legend(handles=handles, loc="lower center", ncol=2, bbox_to_anchor=(0.5, 0.02), bbox_transform=fig.transFigure, fontsize=20)
+        fig.savefig("viz/median_time_series.png", dpi=300)
+        
+        # TRAINING
+        history_filename = re.compile(
+            r"dataset(?P<dataset>[A-Za-z0-9]+)_hidden(?P<hidden_size>\d+)_"
+            r"layer(?P<num_layers>\d+)_history_(?P<model_type>RNN|LSTM|GRU)\.csv"
+        )
+
+        ## History
+        histories = []
+        for history_path in sorted(Path("logs/training").glob("*_history_*.csv")):
+            match = history_filename.fullmatch(history_path.name)
+            if match is None:
+                continue
+            
+            history = pd.read_csv(history_path)
+            metadata = match.groupdict()
+            history.insert(0, "dataset", metadata["dataset"])
+            history.insert(1, "model_type", metadata["model_type"])
+            history.insert(2, "hidden_size", int(metadata["hidden_size"]))
+            history.insert(3, "num_layers", int(metadata["num_layers"]))
+            histories.append(history)
+        combined_history = pd.concat(histories, ignore_index=True)
+        
+        ## Stats
+        stats_filename = re.compile(
+            r"dataset(?P<dataset>[A-Za-z0-9]+)_hidden(?P<hidden_size>\d+)_"
+            r"layer(?P<num_layers>\d+)_stats_(?P<model_type>RNN|LSTM|GRU)\.csv"
+        )
+        stats = []
+
+        for stats_path in sorted(Path("logs/training").glob("*_stats_*.csv")):
+            match = stats_filename.fullmatch(stats_path.name)
+            if match is None:
+                continue
+            
+            stat = pd.read_csv(stats_path)
+            metadata = match.groupdict()
+            stat.insert(0, "dataset", metadata["dataset"])
+            stat.insert(1, "model_type", metadata["model_type"])
+            stat.insert(2, "hidden_size", int(metadata["hidden_size"]))
+            stat.insert(3, "num_layers", int(metadata["num_layers"]))
+            stats.append(stat)
+        combined_stats = pd.concat(stats, ignore_index=True)
+        
+        self.make_table_validation(combined_stats.loc[combined_stats["dataset"] == "A"], "viz/valTableA.tex")
+        self.make_table_validation(combined_stats.loc[combined_stats["dataset"] == "B"], "viz/valTableB.tex")
+        self.make_table_validation(combined_stats.loc[combined_stats["dataset"] == "C"], "viz/valTableC.tex")
+        
+        best_stats = (
+            combined_stats.loc[
+                combined_stats.groupby(
+                    ["dataset", "model_type"]
+                )["best_val_acc"].idxmax()
+            ]
+            .reset_index(drop=True)
+        )
+        
+        config_columns = ["dataset", "model_type", "hidden_size", "num_layers"]
+
+        best_history = combined_history.merge(
+            best_stats[config_columns].drop_duplicates(),
+            on=config_columns,
+            how="inner",
+        )
+
+        datasets = sorted(best_history["dataset"].unique())
+        models = ["RNN", "LSTM", "GRU"]
+
+        fig, axes = plt.subplots(
+            len(datasets),
+            len(models),
+            figsize=(5 * len(models), 4 * len(datasets)),
+            sharex=True,
+            sharey=True,
+            squeeze=False,
+        )
+
+        for row, dataset in enumerate(datasets):
+            for col, model in enumerate(models):
+                ax = axes[row, col]
+
+                history = best_history[
+                    (best_history["dataset"] == dataset)
+                    & (best_history["model_type"] == model)
+                ].sort_values("epoch")
+
+                if history.empty:
+                    ax.set_visible(False)
+                    continue
+                
+                config = best_stats[
+                    (best_stats["dataset"] == dataset)
+                    & (best_stats["model_type"] == model)
+                ].iloc[0]
+
+                ax.plot(history["epoch"], history["train_loss"], label="Treino")
+                ax.plot(history["epoch"], history["val_loss"], "--", label="Validação")
+                ax.set_title(
+                    f"{dataset} | {model}\n"
+                    f"Acurácia: {config['best_val_acc']:.4f}",
+                    fontsize=20
+                )
+                ax.grid(alpha=0.3)
+                ax.legend(fontsize=20)
+                ax.tick_params(labelsize=18)
+
+        for ax in axes[:, 0]:
+            ax.set_ylabel("Perda", fontsize=20)
+
+        for ax in axes[-1, :]:
+            ax.set_xlabel("Época", fontsize=20)
+        fig.tight_layout()
+        fig.savefig("viz/best_loss_curves.png", dpi=300)
+        
+        # TESTING
+        results = pd.read_csv("logs/testing/results.csv")
+        resultsA = results.loc[results["dataset"] == "A"][["model_type", "hidden_size", "num_layers", "accuracy", "latency_ms"]]
+        resultsB = results.loc[results["dataset"] == "B"][["model_type", "hidden_size", "num_layers", "accuracy", "latency_ms"]]
+        resultsC = results.loc[results["dataset"] == "C"][["model_type", "hidden_size", "num_layers", "accuracy", "latency_ms"]]
+        
+        self.make_table_test(resultsA, "viz/testTableA.tex")
+        self.make_table_test(resultsB, "viz/testTableB.tex")
+        self.make_table_test(resultsC, "viz/testTableC.tex")
+        
+        merged = results.merge(
+            combined_stats[
+                [
+                    "dataset",
+                    "model_type",
+                    "hidden_size",
+                    "num_layers",
+                    "total_time_s",
+                    "best_epoch",
+                ]
+            ],
+            on=["dataset", "model_type", "hidden_size", "num_layers"],
+            how="left",
+        )
+
+        best_results = (
+            merged.loc[
+                merged.groupby(["dataset", "model_type"])["accuracy"].idxmax()
+            ]
+            .sort_values(["dataset", "model_type"])
+            .reset_index(drop=True)
+        )
+
+        best_results = (
+            best_results[
+                [
+                    "dataset",
+                    "model_type",
+                    "hidden_size",
+                    "num_layers",
+                    "accuracy",
+                    "latency_ms",
+                    "total_time_s",
+                    "best_epoch",
+                ]
+            ]
+            .rename(columns={
+                "dataset": "Dataset",
+                "model_type": "Modelo",
+                "hidden_size": "Espaço oculto",
+                "num_layers": "Camadas",
+                "accuracy": "Acurácia",
+                "latency_ms": "Latência (ms)",
+                "total_time_s": "Tempo total (s)",
+                "best_epoch": "Melhor época",
+            })
+        )
+
+        best_results.to_latex(
+            "viz/best_results.tex",
+            multicolumn=True,
+            float_format="%.4f",
+            escape=False,
+            index=False
+        )
+        
+        # --- Per-class F1 (best config per dataset × model_type) ---
+        per_class_f1 = pd.read_csv("logs/testing/per_class_f1_scores.csv")
+
+        # best_results was already computed above (lines 608–614)
+        # Re-map column names back to match per_class_f1 columns
+        best_configs = best_results.rename(columns={
+            "Dataset": "dataset",
+            "Modelo": "model_type",
+            "Espaço oculto": "hidden_size",
+            "Camadas": "num_layers",
+        })[["dataset", "model_type", "hidden_size", "num_layers"]]
+
+        best_per_class = per_class_f1.merge(best_configs, on=["dataset", "model_type", "hidden_size", "num_layers"])
+
+        datasets = sorted(best_per_class["dataset"].unique())
+        model_types = ["RNN", "LSTM", "GRU"]
+
+        fig, axes = plt.subplots(1, len(datasets), figsize=(5 * len(datasets), 4), sharey=True)
+        axes = np.atleast_1d(axes)
+
+        for ax, dataset in zip(axes, datasets):
+            df = best_per_class[best_per_class["dataset"] == dataset]
+            classes = sorted(df["class_label"].unique())
+            x = np.arange(len(classes))
+            width = 0.8 / len(model_types)
+
+            for i, model in enumerate(model_types):
+                scores = [
+                    df[(df["model_type"] == model) & (df["class_label"] == c)]["f1_score"].values[0]
+                    for c in classes
+                ]
+                ax.bar(x + i * width, scores, width, label=model)
+
+            ax.set_xticks(x + width * (len(model_types) - 1) / 2)
+            ax.set_xticklabels(classes)
+            ax.set_xlabel("Class")
+            ax.set_title(f"Dataset {dataset}")
+            ax.grid(alpha=0.3, axis="y")
+            ax.legend(loc="lower right")
+
+        axes[0].set_ylabel("F1 Score")
+        fig.suptitle("Per-Class F1 — Best Config per Model", y=1.02)
+        fig.savefig("viz/per_class_f1.png", dpi=300, bbox_inches='tight')
+
+
 if __name__ == "__main__":
-    print("\n\nSTART OF TRAINING")
+    print("\n\n -- START OF TRAINING -- ")
     models_path = Path("models")
     if not models_path.exists() or len(os.listdir(models_path)) < 1 or parse_bool(args.retrain):
         training = TrainingProcedure()
         training.run()
-    print("\n\nSTART OF TESTING")
-    testing = TestingProcedure()
-    testing.run()
-    print("END OF PROCESS")
+    print("\n\n -- START OF TESTING -- ")
+    if not parse_bool(args.skip_test):
+        testing = TestingProcedure()
+        testing.run()
+    print("\n\n -- START OF PLOTTING -- ")
+    plotting = PlottingProcedure()
+    plotting.run()
+    print(" -- END OF PROCESS -- ")

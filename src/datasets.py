@@ -2,25 +2,30 @@ from torch.utils.data import Dataset
 import torch
 import numpy as np
 
+def read_dataset(path):
+    samples = []
+    
+    with open(path, "r") as f:
+        for line in f:
+            parts = line.strip().split(";")
+            samples.append({
+                "label": int(parts[0]) - 1,
+                "data": np.array(
+                    [
+                        list(map(float, point.strip("()").split(",")))
+                        for point in parts[1:]
+                    ],
+                    dtype=np.float32,
+                ),
+            })
+            
+    return samples
+    
+
 class TimeSeriesDataset(Dataset):
     
     def __init__(self, path):
-        self.samples = []
-
-        with open(path, "r") as f:
-            for line in f:
-                parts = line.strip().split(";")
-
-                self.samples.append({
-                    "label": int(parts[0]) - 1,
-                    "data": np.array(
-                        [
-                            list(map(float, point.strip("()").split(",")))
-                            for point in parts[1:]
-                        ],
-                        dtype=np.float32,
-                    ),
-                })
+        self.samples = read_dataset(path)
                 
         # Compute global statistics
         all_data = np.concatenate(
