@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import random
 import argparse
+import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--retrain", default="false", help="Retrain model")
@@ -211,6 +212,7 @@ class TestingProcedure:
         }
         
         results = []
+        per_class_f1_results = []
         
         for name, test_path in datasets.items():
             
@@ -251,26 +253,48 @@ class TestingProcedure:
                         
                         all_preds = []
                         all_labels = []
+                        total_inference_time = 0.0
                         
                         with torch.no_grad():
                             for batch in test_loader:
                                 x = batch["data"].to(self.device)
                                 y = batch["label"].to(self.device)
+
+                                if self.device.type == "cuda":
+                                    torch.cuda.synchronize()
+                                start_time = time.perf_counter()
                                 logits = model(x)
+                                if self.device.type == "cuda":
+                                    torch.cuda.synchronize()
+                                total_inference_time += time.perf_counter() - start_time
+
                                 preds = logits.argmax(dim=1)
                                 all_preds.extend(preds.cpu().numpy())
                                 all_labels.extend(y.cpu().numpy())
                         
                         all_preds = np.array(all_preds)
                         all_labels = np.array(all_labels)
+                        latency_ms = (total_inference_time / len(test_dataset)) * 1_000
                         
                         acc = accuracy_score(all_labels, all_preds)
                         precision, recall, f1, _ = precision_recall_fscore_support(
                             all_labels, all_preds, average="weighted", zero_division=0
                         )
+                        class_labels = np.arange(num_classes)
+                        _, _, per_class_f1, support = precision_recall_fscore_support(
+                            all_labels,
+                            all_preds,
+                            labels=class_labels,
+                            average=None,
+                            zero_division=0,
+                        )
                         cm = confusion_matrix(all_labels, all_preds)
                         
-                        print(f"Accuracy: {acc:.4f} | Precision: {precision:.4f} | Recall: {recall:.4f} | F1: {f1:.4f}")
+                        print(
+                            f"Accuracy: {acc:.4f} | Precision: {precision:.4f} | "
+                            f"Recall: {recall:.4f} | F1: {f1:.4f} | "
+                            f"Latency: {latency_ms:.4f} ms/sample"
+                        )
                         
                         results.append({
                             "dataset": name,
@@ -281,12 +305,34 @@ class TestingProcedure:
                             "precision": round(precision, 4),
                             "recall": round(recall, 4),
                             "f1": round(f1, 4),
+                            "latency_ms": round(latency_ms, 4),
                             "confusion_matrix": cm.tolist(),
                         })
+
+                        per_class_f1_results.extend(
+                            {
+                                "dataset": name,
+                                "model_type": model_type,
+                                "hidden_size": hidden_size,
+                                "num_layers": num_layer,
+                                # Dataset labels are converted from one-based to zero-based
+                                # indices in TimeSeriesDataset, so convert them back here.
+                                "class_label": int(class_label + 1),
+                                "f1_score": round(float(class_f1), 4),
+                                "support": int(class_support),
+                            }
+                            for class_label, class_f1, class_support in zip(
+                                class_labels, per_class_f1, support
+                            )
+                        )
         
         results_df = pd.DataFrame(results)
         results_df.to_csv("logs/testing/results.csv", index=False)
         print("Results saved to logs/testing/results.csv")
+
+        per_class_f1_df = pd.DataFrame(per_class_f1_results)
+        per_class_f1_df.to_csv("logs/testing/per_class_f1_scores.csv", index=False)
+        print("Per-class F1 scores saved to logs/testing/per_class_f1_scores.csv")
 
 
 if __name__ == "__main__":
