@@ -3,7 +3,7 @@ import torch
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from src import TimeSeriesDataset, GRUClassifier, LSTMClassifier, RNNClassifier, time_series_train_loop, read_dataset
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
+from sklearn.metrics import balanced_accuracy_score, precision_recall_fscore_support, confusion_matrix, cohen_kappa_score
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 import pandas as pd
@@ -280,7 +280,8 @@ class TestingProcedure:
                         all_labels = np.array(all_labels)
                         latency_ms = (total_inference_time / len(test_dataset)) * 1_000
                         
-                        acc = accuracy_score(all_labels, all_preds)
+                        acc = balanced_accuracy_score(all_labels, all_preds)
+                        kappa = cohen_kappa_score(all_labels, all_preds)
                         precision, recall, f1, _ = precision_recall_fscore_support(
                             all_labels, all_preds, average="weighted", zero_division=0
                         )
@@ -295,7 +296,7 @@ class TestingProcedure:
                         cm = confusion_matrix(all_labels, all_preds)
                         
                         print(
-                            f"Accuracy: {acc:.4f} | Precision: {precision:.4f} | "
+                            f"Accuracy: {acc:.4f} | Kappa: {kappa:.4f} | Precision: {precision:.4f} | "
                             f"Recall: {recall:.4f} | F1: {f1:.4f} | "
                             f"Latency: {latency_ms:.4f} ms/sample"
                         )
@@ -306,6 +307,7 @@ class TestingProcedure:
                             "hidden_size": hidden_size,
                             "num_layers": num_layer,
                             "accuracy": round(acc, 4),
+                            "kappa": round(kappa, 4),
                             "precision": round(precision, 4),
                             "recall": round(recall, 4),
                             "f1": round(f1, 4),
@@ -624,6 +626,7 @@ class PlottingProcedure:
                     "hidden_size",
                     "num_layers",
                     "accuracy",
+                    "kappa",
                     "latency_ms",
                     "total_time_s",
                     "best_epoch",
@@ -635,6 +638,7 @@ class PlottingProcedure:
                 "hidden_size": "Espaço oculto",
                 "num_layers": "Camadas",
                 "accuracy": "Acurácia",
+                "kappa": "Kappa",
                 "latency_ms": "Latência (ms)",
                 "total_time_s": "Tempo total (s)",
                 "best_epoch": "Melhor época",
@@ -644,7 +648,7 @@ class PlottingProcedure:
         best_results.to_latex(
             "viz/best_results.tex",
             multicolumn=True,
-            float_format="%.4f",
+            float_format="%.3f",
             escape=False,
             index=False
         )
@@ -683,14 +687,15 @@ class PlottingProcedure:
                 ax.bar(x + i * width, scores, width, label=model)
 
             ax.set_xticks(x + width * (len(model_types) - 1) / 2)
-            ax.set_xticklabels(classes)
-            ax.set_xlabel("Class")
-            ax.set_title(f"Dataset {dataset}")
+            ax.set_xticklabels(classes, fontsize=15)
+            ax.set_xlabel("Classe", fontsize=20)
+            ax.set_title(f"Dataset {dataset}", fontsize=20)
             ax.grid(alpha=0.3, axis="y")
-            ax.legend(loc="lower right")
-
-        axes[0].set_ylabel("F1 Score")
-        fig.suptitle("Per-Class F1 — Best Config per Model", y=1.02)
+            
+        axes[-1].legend(loc="lower right", fontsize=15)
+        axes[0].set_ylabel("F1 Score", fontsize=20)
+        for ax in axes:
+            ax.tick_params(axis='both', labelsize=15)
         fig.savefig("viz/per_class_f1.png", dpi=300, bbox_inches='tight')
 
 
@@ -707,4 +712,4 @@ if __name__ == "__main__":
     print("\n\n -- START OF PLOTTING -- ")
     plotting = PlottingProcedure()
     plotting.run()
-    print(" -- END OF PROCESS -- ")
+    print("\n\n -- END OF PROCESS -- ")
